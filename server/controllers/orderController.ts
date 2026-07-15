@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 
 import { prisma } from '../config/prisma.js';
+import { inngest } from '../inngest/index.js';
 // create order
 // POST /api/order
 
@@ -83,8 +84,104 @@ return {
         })
     }
 
+    // send stock update events for each product in the order
+    for(const item of orderItems){
+        await inngest.send({name: "inventory/stock.updated", data: {productId: item.product}})
+    }
+
+    await inngest.send({ name: "order/placed", data: {orderId: order.id}})
+
 }
 
 // get user orders
 // GET /api/order/orders
-export const createOrder = async (req: Request, res: Response) => {}
+export const getUserOrders = async (req: Request, res: Response) => {
+    const {status} = req.query;
+
+    const where: any = {
+        userId: req.user!.id,
+        NOT: [{paymentMethod: "tarjeta", isPaid: false}] // exclude unpaid card orders
+    }
+
+    if(status && status !== 'todos'){
+        where.status = status;
+    }
+
+    const orders = await prisma.order.findMany({ where, include: { deliveryPartner: {select: {name: true, phone: true}} },orderBy: { createdAt: 'desc' },
+    
+    });
+
+    res.json({ orders });
+}
+
+// get single order
+// GET /api/order/:id
+export const getOrder = async (req: Request, res: Response) => {
+    const order = await prisma.order.findFirst({ where: {id: req.params.id as string, userId: req.user!.id}, include: { deliveryPartner: {select: {name: true, phone: true, 
+        avatar: true, vehicleType: true}} } });
+
+        if(!order){
+            return res.status(404).json({message: 'Pedido no encontrado'});
+        }
+
+        res.json({ order })
+}
+
+// UPDATE order status (admin )
+// PUT /api/order/:id/status
+
+export const updateOrderStatus = async (req: Request, res: Response) => {
+    const {status, note} = req.body;
+    const order = await prisma.order.findUnique({ where: {id: req.params.id as string} });
+
+
+    
+        if(!order){
+            return res.status(404).json({message: 'Pedido no encontrado'});
+        }
+
+        const history = (Array.isArray(order.statusHistory) ? order.statusHistory : []) as any[];
+        
+        history.push({status, note: note || `Order ${status.toLowerCase()}`, timestamp: new Date()});
+
+        const updateOrder = await prisma.order.update({
+            where: {id: req.params.id as string},
+            data: {status, statusHistory: history}
+        })
+
+        res.json({order: updateOrder})
+}
+
+// Get all orders
+// GET /api/orders/all
+
+export const getAllOrders = async (req: Request, res: Response) => {
+    
+    
+
+    const orders = await prisma.order.findMany({
+         where:{NOT: [{paymentMethod: "tarjeta", isPaid:false}]}, 
+         include: {
+            user: {select: {name: true, email: true}},
+            deliveryPartner: {select: {name: true, phone: true, email: true}}
+             },
+         orderBy: { createdAt: 'desc' },
+    
+    });
+
+    res.json({ orders });
+}
+
+// get order location
+// GET /api/orders/:id/location
+
+export const getOrderLocaction = async (req: Request, res: Response) => {
+
+    const order = await prisma.order.findFirst({
+        where: {id: req.params.id as string, userId: req.user!.id},
+        select: {liveLocation: true, status: true}
+    })
+
+    if(!order) return res.status(404).json({message: "Pedido no encontrado"});
+    res.json({liveLocation: order.liveLocation, status: order.status})
+ }
